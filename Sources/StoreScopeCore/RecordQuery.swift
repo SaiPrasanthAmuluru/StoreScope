@@ -8,6 +8,8 @@ import Foundation
 public struct RecordQuery: Sendable {
     public var offset: Int
     public var pageSize: Int
+    /// The attribute to sort by. Rows with equal values, or all rows when
+    /// this is `nil`, are ordered by object ID.
     public var sortKey: String?
     public var sortAscending: Bool
     public var searchText: String?

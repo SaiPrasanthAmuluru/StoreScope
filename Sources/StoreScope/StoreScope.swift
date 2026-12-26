@@ -20,8 +20,8 @@ public enum StoreScope {
         showsRelationships: Bool = true
     ) {
         #if DEBUG
-        let source = CoreDataSource(container: container, name: name)
-        Task { await ContainerRegistry.shared.register(source, name: name) }
+        let source = CoreDataSource(container: container, name: name, showsRelationships: showsRelationships)
+        ContainerRegistry.shared.register(source, name: name)
         #endif
     }
 

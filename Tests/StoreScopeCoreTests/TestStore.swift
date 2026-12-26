@@ -28,6 +28,11 @@ enum TestStore {
         bioAttribute.name = "bio"
         bioAttribute.attributeType = .stringAttributeType
         bioAttribute.isOptional = true
+        let transientAttribute = NSAttributeDescription()
+        transientAttribute.name = "displayLabel"
+        transientAttribute.attributeType = .stringAttributeType
+        transientAttribute.isOptional = true
+        transientAttribute.isTransient = true
 
         let book = NSEntityDescription()
         book.name = "Book"
@@ -54,7 +59,7 @@ enum TestStore {
         booksRelationship.inverseRelationship = authorRelationship
         authorRelationship.inverseRelationship = booksRelationship
 
-        author.properties = [nameAttribute, bioAttribute, booksRelationship]
+        author.properties = [nameAttribute, bioAttribute, transientAttribute, booksRelationship]
         book.properties = [publishedAttribute, authorRelationship]
 
         model.entities = [media, author, book]

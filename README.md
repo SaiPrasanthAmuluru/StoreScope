@@ -171,12 +171,12 @@ That means:
 
 ## Notes and limits
 
-- Row order: by default rows come back in the store's natural order, which Core Data does not guarantee. Pass `RecordQuery(sortKey:sortAscending:)` through a data source for a deterministic order (cost: a sort per page on unindexed columns). Paging uses the offset the source reports, so a changing store can still repeat or skip rows, but never loops.
+- Row order: by default rows are ordered by object ID. Pass `RecordQuery(sortKey:sortAscending:)` through a data source to sort by an attribute instead (cost: a sort per page on unindexed columns); rows with equal values fall back to object ID order. Paging uses the offset the source reports, so a changing store can still repeat or skip rows, but never loops.
 - Relationship counts use object IDs only; related objects are never loaded.
 - Dates show the stored UTC value, with local time as a caption in the detail view.
 - Reads through its own background context: it never touches your `viewContext`. It shows **saved** data only (what is on disk), not unsaved changes in another context.
 - Containers are held weakly; a released container shows an error instead of crashing.
-- Rows are in the store's natural order. Writing to the store while paging can shift rows (duplicates are filtered out).
+- Writing to the store while paging can shift rows (duplicates are filtered out).
 - Search covers string attributes only; numeric/date search is not supported yet.
 - Read-only by design.
 - Shake detection hooks `UIWindow.motionEnded` (the FLEX technique), DEBUG only. If your app already handles shake, use `start(triggers: [.floatingButton])`.

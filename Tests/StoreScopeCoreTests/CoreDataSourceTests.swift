@@ -146,6 +146,112 @@ final class CoreDataSourceTests: XCTestCase {
         XCTAssertEqual(fetched?.id, id)
     }
 
+    /// A model with a transient string attribute (`Author.displayLabel`, see
+    /// `TestStore`) must not break search: a predicate referencing a
+    /// transient attribute can't be translated to SQL and would fail the
+    /// whole entity's search if it weren't excluded.
+    func testSearchExcludesTransientAttributes() async throws {
+        let container = try TestStore.makeContainer()
+        try TestStore.seed(container, authors: 1) // "Author 0"
+        let source = CoreDataSource(container: container, name: "Test")
+        let author = try await source.entities().first { $0.name == "Author" }!
+
+        let page = try await source.records(for: author, query: RecordQuery(searchText: "Author 0"))
+        XCTAssertEqual(page.totalCount, 1)
+    }
+
+    func testSortingOrdersRecordsBySortKey() async throws {
+        let container = try TestStore.makeContainer()
+        try TestStore.seed(container, authors: 3) // "Author 0", "Author 1", "Author 2"
+        let source = CoreDataSource(container: container, name: "Test")
+        let author = try await source.entities().first { $0.name == "Author" }!
+
+        let descending = try await source.records(
+            for: author,
+            query: RecordQuery(sortKey: "name", sortAscending: false)
+        )
+        let names = descending.records.compactMap { record -> String? in
+            guard case .string(let value) = record.fields.first(where: { $0.name == "name" })?.value else { return nil }
+            return value
+        }
+        XCTAssertEqual(names, ["Author 2", "Author 1", "Author 0"])
+    }
+
+    func testRecordsAreOrderedByObjectIDWithoutASortKey() async throws {
+        let container = try TestStore.makeContainer()
+        try TestStore.seed(container, authors: 20)
+        let source = CoreDataSource(container: container, name: "Test")
+        let author = try await source.entities().first { $0.name == "Author" }!
+
+        let page = try await source.records(for: author, query: RecordQuery())
+        XCTAssertEqual(try primaryKeys(of: page), Array(1...20))
+    }
+
+    /// `bio` is "" for one author and NULL for the other 19, so a descending
+    /// sort puts "" first and leaves 19 ties for the object ID to order.
+    func testEqualSortValuesAreOrderedByObjectID() async throws {
+        let container = try TestStore.makeContainer()
+        let authors = try TestStore.seed(container, authors: 20)
+        let source = CoreDataSource(container: container, name: "Test")
+        let author = try await source.entities().first { $0.name == "Author" }!
+
+        let page = try await source.records(for: author, query: RecordQuery(sortKey: "bio", sortAscending: false))
+        let keys = try primaryKeys(of: page)
+        XCTAssertEqual(page.records.first?.id, authors[0].objectID.uriRepresentation().absoluteString)
+        XCTAssertEqual(keys.count, 20)
+        XCTAssertEqual(Array(keys.dropFirst()), keys.dropFirst().sorted())
+    }
+
+    /// The numeric primary key at the end of each object ID (`…/Author/p12`).
+    private func primaryKeys(of page: RecordPage) throws -> [Int] {
+        try page.records.map { record in
+            try XCTUnwrap(record.id.components(separatedBy: "/p").last.flatMap { Int($0) })
+        }
+    }
+
+    /// A4/A6-adjacent: an invalid sort key must throw, not crash the host
+    /// app with an uncatchable Objective-C exception from NSSortDescriptor.
+    func testInvalidSortKeyThrows() async throws {
+        let container = try TestStore.makeContainer()
+        try TestStore.seed(container, authors: 1)
+        let source = CoreDataSource(container: container, name: "Test")
+        let author = try await source.entities().first { $0.name == "Author" }!
+
+        do {
+            _ = try await source.records(for: author, query: RecordQuery(sortKey: "notAnAttribute"))
+            XCTFail("expected invalidSortKey")
+        } catch InspectorError.invalidSortKey(let name, let entityName) {
+            XCTAssertEqual(name, "notAnAttribute")
+            XCTAssertEqual(entityName, "Author")
+        }
+    }
+
+    /// A transient attribute is a valid Core Data property but has no SQL
+    /// column, so sorting by one must also be rejected, not just a typo.
+    func testSortKeyOnTransientAttributeThrows() async throws {
+        let container = try TestStore.makeContainer()
+        try TestStore.seed(container, authors: 1)
+        let source = CoreDataSource(container: container, name: "Test")
+        let author = try await source.entities().first { $0.name == "Author" }!
+
+        do {
+            _ = try await source.records(for: author, query: RecordQuery(sortKey: "displayLabel"))
+            XCTFail("expected invalidSortKey")
+        } catch InspectorError.invalidSortKey(let name, _) {
+            XCTAssertEqual(name, "displayLabel")
+        }
+    }
+
+    func testShowsRelationshipsFalseOmitsRelationshipFields() async throws {
+        let container = try TestStore.makeContainer()
+        try TestStore.seed(container, authors: 1, booksPerAuthor: 2)
+        let source = CoreDataSource(container: container, name: "Test", showsRelationships: false)
+        let author = try await source.entities().first { $0.name == "Author" }!
+
+        let page = try await source.records(for: author, query: RecordQuery())
+        XCTAssertNil(page.records[0].fields.first { $0.name == "books" })
+    }
+
     /// A8-adjacent for Core: a released container surfaces an error, never a crash.
     func testReleasedContainerThrowsInsteadOfCrashing() async throws {
         let source: CoreDataSource

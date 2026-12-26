@@ -11,10 +11,12 @@ public final class CoreDataSource: InspectorDataSource, @unchecked Sendable {
     private weak var container: NSPersistentContainer?
     private let name: String
     private let backgroundContext: NSManagedObjectContext?
+    private let showsRelationships: Bool
 
-    public init(container: NSPersistentContainer, name: String) {
+    public init(container: NSPersistentContainer, name: String, showsRelationships: Bool = true) {
         self.container = container
         self.name = name
+        self.showsRelationships = showsRelationships
         let context = container.newBackgroundContext()
         context.automaticallyMergesChangesFromParent = false
         self.backgroundContext = context
@@ -64,6 +66,11 @@ public final class CoreDataSource: InspectorDataSource, @unchecked Sendable {
         try requireOpenable(entity)
         let context = try context()
         let entityDescription = try entityDescription(named: entity.name)
+        let sortKey = try Self.sortDescriptor(for: query, entity: entityDescription)?.key
+        let sortAscending = query.sortAscending
+        let offset = max(0, query.offset)
+        let pageSize = max(1, query.pageSize)
+        let showsRelationships = showsRelationships
 
         return try await context.perform {
             let countRequest = NSFetchRequest<NSManagedObject>()
@@ -74,15 +81,18 @@ public final class CoreDataSource: InspectorDataSource, @unchecked Sendable {
             let request = NSFetchRequest<NSManagedObject>()
             request.entity = entityDescription
             request.predicate = countRequest.predicate
-            request.fetchOffset = query.offset
-            request.fetchLimit = query.pageSize
-            if let sortKey = query.sortKey {
-                request.sortDescriptors = [NSSortDescriptor(key: sortKey, ascending: query.sortAscending)]
-            }
+            request.fetchOffset = offset
+            request.fetchLimit = pageSize
+            // The object ID is unique, so it fixes the order when there is no
+            // sort key and breaks ties when the sort key has equal values.
+            let sortByKey = sortKey.map { [NSSortDescriptor(key: $0, ascending: sortAscending)] } ?? []
+            request.sortDescriptors = sortByKey + [NSSortDescriptor(key: "objectID", ascending: true)]
 
             let objects = try context.fetch(request)
-            let records = objects.map { Self.record(from: $0, entityName: entity.name) }
-            return RecordPage(records: records, totalCount: total, offset: query.offset)
+            let records = objects.map {
+                Self.record(from: $0, entityName: entity.name, showsRelationships: showsRelationships)
+            }
+            return RecordPage(records: records, totalCount: total, offset: offset)
         }
     }
 
@@ -96,9 +106,10 @@ public final class CoreDataSource: InspectorDataSource, @unchecked Sendable {
             return nil
         }
 
+        let showsRelationships = showsRelationships
         return await context.perform {
             guard let object = try? context.existingObject(with: objectID) else { return nil }
-            return Self.record(from: object, entityName: entityName)
+            return Self.record(from: object, entityName: entityName, showsRelationships: showsRelationships)
         }
     }
 
@@ -111,10 +122,16 @@ public final class CoreDataSource: InspectorDataSource, @unchecked Sendable {
     /// A predicate matching `text` against every string attribute on
     /// `entity`, case- and diacritic-insensitive (A6). `nil` when there is
     /// no search text, or the entity has no string attributes to search.
+    ///
+    /// Transient attributes are excluded: they have no column in the store,
+    /// so a predicate referencing one cannot be translated to SQL and the
+    /// fetch would fail for the whole entity.
     private static func searchPredicate(for entity: NSEntityDescription, text: String?) -> NSPredicate? {
         guard let text, !text.isEmpty else { return nil }
 
-        let stringAttributes = entity.attributesByName.values.filter { $0.attributeType == .stringAttributeType }
+        let stringAttributes = entity.attributesByName.values.filter {
+            $0.attributeType == .stringAttributeType && !$0.isTransient
+        }
         guard !stringAttributes.isEmpty else { return nil }
 
         let subpredicates = stringAttributes.map { attribute in
@@ -123,7 +140,28 @@ public final class CoreDataSource: InspectorDataSource, @unchecked Sendable {
         return NSCompoundPredicate(orPredicateWithSubpredicates: subpredicates)
     }
 
-    private static func record(from object: NSManagedObject, entityName: String) -> InspectedRecord {
+    /// Validates `query.sortKey` against the entity's own persisted,
+    /// non-transient attributes before it ever reaches `NSSortDescriptor`.
+    /// An unvalidated key (a typo, a relationship, a transient attribute)
+    /// makes Core Data raise an Objective-C exception at fetch time, which
+    /// Swift's `try` cannot catch and which would crash the host app.
+    private static func sortDescriptor(for query: RecordQuery, entity: NSEntityDescription) throws -> NSSortDescriptor? {
+        guard let sortKey = query.sortKey else { return nil }
+
+        guard
+            let attribute = entity.attributesByName[sortKey],
+            !attribute.isTransient
+        else {
+            throw InspectorError.invalidSortKey(name: sortKey, entityName: entity.name ?? "?")
+        }
+        return NSSortDescriptor(key: sortKey, ascending: query.sortAscending)
+    }
+
+    private static func record(
+        from object: NSManagedObject,
+        entityName: String,
+        showsRelationships: Bool
+    ) -> InspectedRecord {
         let entity = object.entity
         let objectIDString = object.objectID.uriRepresentation().absoluteString
 
@@ -139,23 +177,25 @@ public final class CoreDataSource: InspectorDataSource, @unchecked Sendable {
             }
         }
 
-        for (relationshipName, relationship) in entity.relationshipsByName.sorted(by: { $0.key < $1.key }) {
-            let value: InspectedField.Value
-            if relationship.isToMany {
-                let set = object.value(forKey: relationshipName) as? NSSet
-                value = .toManyRelationship(
-                    entityName: relationship.destinationEntity?.name ?? "?",
-                    count: set?.count ?? 0
-                )
-            } else if let related = object.value(forKey: relationshipName) as? NSManagedObject {
-                value = .toOneRelationship(
-                    entityName: related.entity.name ?? "?",
-                    recordID: related.objectID.uriRepresentation().absoluteString
-                )
-            } else {
-                value = .null
+        if showsRelationships {
+            for (relationshipName, relationship) in entity.relationshipsByName.sorted(by: { $0.key < $1.key }) {
+                let value: InspectedField.Value
+                if relationship.isToMany {
+                    let set = object.value(forKey: relationshipName) as? NSSet
+                    value = .toManyRelationship(
+                        entityName: relationship.destinationEntity?.name ?? "?",
+                        count: set?.count ?? 0
+                    )
+                } else if let related = object.value(forKey: relationshipName) as? NSManagedObject {
+                    value = .toOneRelationship(
+                        entityName: related.entity.name ?? "?",
+                        recordID: related.objectID.uriRepresentation().absoluteString
+                    )
+                } else {
+                    value = .null
+                }
+                fields.append(InspectedField(name: relationshipName, value: value))
             }
-            fields.append(InspectedField(name: relationshipName, value: value))
         }
 
         return InspectedRecord(

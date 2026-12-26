@@ -16,4 +16,8 @@ public enum InspectorError: Error, Equatable, Sendable {
 
     /// The entity is abstract and therefore cannot be opened directly.
     case entityIsAbstract(name: String)
+
+    /// `RecordQuery.sortKey` does not name a persisted, non-transient
+    /// attribute of the entity, so it cannot be sorted in the store.
+    case invalidSortKey(name: String, entityName: String)
 }
